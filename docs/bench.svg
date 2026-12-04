@@ -1,27 +1,27 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 417" width="1160" height="417" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img">
-  <title>Comparison of sharp-search and other web MCP servers</title>
-  <desc>Bot-protected pages fetched. Out of 64 pages behind 11 bot-detection systems. Higher is better. Exa: 69%; sharp-search: 66%; Scrapling stealth: 48%; mcp-searxng: 38%; Scrapling HTTP: 33%; wigolo: 31%; DuckDuckGo MCP: 23%; Fetch MCP: 16%; open-webSearch: 13%; Claude Code: 13%; Playwright MCP: 9% Peak memory. Highest RAM use while searching and fetching. Lower is better. Fetch MCP: 94 MB; DuckDuckGo MCP: 94 MB; open-webSearch: 176 MB; sharp-search: 235 MB; Scrapling HTTP: 240 MB; Playwright MCP: 773 MB; Scrapling stealth: 1,226 MB; mcp-searxng: 1,243 MB; wigolo: 2,682 MB Tool definition size. Characters added to the agent's context on every request. Lower is better. sharp-search: 974; Fetch MCP: 1,161; Claude Code: 2,024; Exa: 2,430; open-webSearch: 2,792; DuckDuckGo MCP: 3,161; mcp-searxng: 7,602; Playwright MCP: 22,260; wigolo: 36,043; Scrapling: 49,861</desc>
+  <title>Comparison of FetchWren and other web MCP servers</title>
+  <desc>Upstream benchmark baseline. Bot-protected pages fetched. Out of 64 pages behind 11 bot-detection systems. Higher is better. Exa: 69%; FetchWren: 66%; Scrapling stealth: 48%; mcp-searxng: 38%; Scrapling HTTP: 33%; wigolo: 31%; DuckDuckGo MCP: 23%; Fetch MCP: 16%; open-webSearch: 13%; Claude Code: 13%; Playwright MCP: 9% Peak memory. Highest RAM use while searching and fetching. Lower is better. Fetch MCP: 94 MB; DuckDuckGo MCP: 94 MB; open-webSearch: 176 MB; FetchWren: 235 MB; Scrapling HTTP: 240 MB; Playwright MCP: 773 MB; Scrapling stealth: 1,226 MB; mcp-searxng: 1,243 MB; wigolo: 2,682 MB Tool definition size. Characters added to the agent's context on every request. Lower is better. FetchWren: 974; Fetch MCP: 1,161; Claude Code: 2,024; Exa: 2,430; open-webSearch: 2,792; DuckDuckGo MCP: 3,161; mcp-searxng: 7,602; Playwright MCP: 22,260; wigolo: 36,043; Scrapling: 49,861</desc>
   <style>
-    .title { fill: #1f2328; font-size: 16px; font-weight: 600; }
-    .sub { fill: #59636e; font-size: 13px; }
-    .name { fill: #1f2328; font-size: 13px; }
-    .value { fill: #1f2328; font-size: 12.5px; }
-    .tag { fill: #59636e; font-size: 12px; font-weight: 400; }
+    .title { fill: #103957; font-size: 16px; font-weight: 600; }
+    .sub { fill: #435A68; font-size: 13px; }
+    .name { fill: #103957; font-size: 13px; }
+    .value { fill: #103957; font-size: 12.5px; }
+    .tag { fill: #435A68; font-size: 12px; font-weight: 400; }
     .me { font-weight: 600; }
-    .bar { fill: #8c959f; shape-rendering: crispEdges; }
-    .bar.me { fill: #cf222e; }
+    .bar { fill: #82939B; shape-rendering: crispEdges; }
+    .bar.me { fill: #CC642F; }
     .bar.banded { fill: url(#banded); }
     .bar.dotted { fill: url(#dotted); }
-    .band-ground { fill: #d1d9e0; }
-    .band { fill: #8c959f; }
-    .legend { fill: #59636e; font-size: 12px; }
+    .band-ground { fill: #DCE2E2; }
+    .band { fill: #82939B; }
+    .legend { fill: #435A68; font-size: 12px; }
     @media (prefers-color-scheme: dark) {
-      .title, .name, .value { fill: #e6edf3; }
-      .sub, .tag, .legend { fill: #9198a1; }
-      .bar { fill: #59636e; }
-      .bar.me { fill: #f85149; }
-      .band-ground { fill: #262c36; }
-      .band { fill: #59636e; }
+      .title, .name, .value { fill: #FFF5E3; }
+      .sub, .tag, .legend { fill: #B3C4CB; }
+      .bar { fill: #435A68; }
+      .bar.me { fill: #F3A477; }
+      .band-ground { fill: #243B49; }
+      .band { fill: #435A68; }
     }
   </style>
   <defs><pattern id="banded" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="band-ground" width="6" height="6"/><rect class="band" width="3" height="6"/></pattern><pattern id="dotted" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="translate(0 81)"><rect class="band-ground" width="4" height="4"/><circle class="band" cx="2.0" cy="2.0" r="1.1"/></pattern></defs>
@@ -32,7 +32,7 @@
     <text class="name" x="0" y="93.5">Exa</text>
     <rect class="bar dotted" x="136" y="81" width="136.2" height="16"/>
     <text class="value" x="280.2" y="93.3">69%</text>
-    <text class="name me" x="0" y="121.5">sharp-search</text>
+    <text class="name me" x="0" y="121.5">FetchWren</text>
     <rect class="bar me" x="136" y="109" width="130.0" height="16"/>
     <text class="value me" x="274.0" y="121.3">66%</text>
     <text class="name" x="0" y="149.5">Scrapling stealth</text>
@@ -80,7 +80,7 @@
     <text class="name" x="0" y="149.5">open-webSearch</text>
     <rect class="bar" x="136" y="137" width="9.6" height="16"/>
     <text class="value" x="153.6" y="149.3">176 MB</text>
-    <text class="name me" x="0" y="177.5">sharp-search</text>
+    <text class="name me" x="0" y="177.5">FetchWren</text>
     <rect class="bar me" x="136" y="165" width="12.8" height="16"/>
     <text class="value me" x="156.8" y="177.3">235 MB</text>
     <text class="name" x="0" y="205.5">Scrapling HTTP</text>
@@ -105,7 +105,7 @@
     <text class="title" x="0" y="17">Tool definition size</text>
     <text class="sub" x="0" y="40">Characters added to the agent's context</text>
     <text class="sub" x="0" y="59">on every request. Lower is better.</text>
-    <text class="name me" x="0" y="93.5">sharp-search</text>
+    <text class="name me" x="0" y="93.5">FetchWren</text>
     <rect class="bar me" x="136" y="81" width="2.1" height="16"/>
     <text class="value me" x="146.1" y="93.3">974<tspan class="tag" dx="10">2 tools</tspan></text>
     <text class="name" x="0" y="121.5">Fetch MCP</text>

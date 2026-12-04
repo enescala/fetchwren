@@ -1,18 +1,16 @@
-<p align="center"><img src="docs/banner.svg" alt="sharp-search. Passes bot checks. No browser."></p>
+<p align="center"><img src="docs/banner.svg" width="100%" alt="FetchWren — web search and Markdown for AI agents"></p>
 
-<p align="center"><a href="#install">Install</a> / <a href="#comparison">Comparison</a> / <a href="#how-it-works">How it works</a></p>
+FetchWren gives MCP clients two tools. Use `search` to find pages across several search engines, then use `fetch` to read a page as Markdown. Both run in one Docker container without a browser or search API keys.
 
-A minimal, fast and light MCP server that:
-
-- Searches the web and fetches pages
-- Passes bot checks
-- Needs no browser and no API keys
+[Install](#install) · [How it works](#how-it-works) · [Comparison](#comparison)
 
 ## Comparison
 
+These measurements come from the upstream project on which FetchWren is based. The highlighted row shows that baseline. [Original benchmark](https://github.com/Belluxx/sharp-search/tree/0bd65502f6e06bb12c970aaa6b9a1a4e610f26a0#comparison)
+
 <picture>
   <source media="(max-width: 767px)" srcset="docs/bench-stacked.svg">
-  <img src="docs/bench.svg" width="100%" alt="Bot-protected pages fetched, out of 64: Exa 69%, sharp-search 66%, Scrapling stealth 48%, mcp-searxng 38%, Scrapling HTTP 33%, wigolo 31%, DuckDuckGo MCP 23%, Fetch MCP 16%, open-webSearch 13%, Claude Code 13%, Playwright MCP 9%. Peak memory: Fetch MCP 94 MB, DuckDuckGo MCP 94 MB, open-webSearch 176 MB, sharp-search 235 MB, Scrapling HTTP 240 MB, Playwright MCP 773 MB, Scrapling stealth 1,226 MB, mcp-searxng 1,243 MB, wigolo 2,682 MB. Tool definition size in characters: sharp-search 974, Fetch MCP 1,161, Claude Code 2,024, Exa 2,430, open-webSearch 2,792, DuckDuckGo MCP 3,161, mcp-searxng 7,602, Playwright MCP 22,260, wigolo 36,043, Scrapling 49,861.">
+  <img src="docs/bench.svg" width="100%" alt="Bot-protected pages fetched, out of 64: Exa 69%, FetchWren 66%, Scrapling stealth 48%, mcp-searxng 38%, Scrapling HTTP 33%, wigolo 31%, DuckDuckGo MCP 23%, Fetch MCP 16%, open-webSearch 13%, Claude Code 13%, Playwright MCP 9%. Peak memory: Fetch MCP 94 MB, DuckDuckGo MCP 94 MB, open-webSearch 176 MB, FetchWren 235 MB, Scrapling HTTP 240 MB, Playwright MCP 773 MB, Scrapling stealth 1,226 MB, mcp-searxng 1,243 MB, wigolo 2,682 MB. Tool definition size in characters: FetchWren 974, Fetch MCP 1,161, Claude Code 2,024, Exa 2,430, open-webSearch 2,792, DuckDuckGo MCP 3,161, mcp-searxng 7,602, Playwright MCP 22,260, wigolo 36,043, Scrapling 49,861.">
 </picture>
 
 <details>
@@ -21,7 +19,7 @@ A minimal, fast and light MCP server that:
 | Server | Pages fetched | Search hits | Median fetch | Median search | Peak memory | Image | Tool definitions |
 |---|--:|--:|--:|--:|--:|--:|--:|
 | Exa <sub>hosted</sub> | 44/64 (69%) | 29/30 | 0.52 s | 0.70 s | – | – | 2,430 (2 tools) |
-| **sharp-search** | **42/64 (66%)** | **30/30** | **0.95 s** | **0.92 s** | **235 MB** | **376 MB** | **974 (2 tools)** |
+| **FetchWren** | **42/64 (66%)** | **30/30** | **0.95 s** | **0.92 s** | **235 MB** | **376 MB** | **974 (2 tools)** |
 | Scrapling stealth <sub>headless browser</sub> | 31/64 (48%) | – | 6.68 s | – | 1,226 MB | 1,583 MB | 49,861 (17 tools) |
 | mcp-searxng <sub>with FlareSolverr, headless browser</sub> | 24/64 (38%) | 29/30 | 2.42 s | 0.42 s | 1,243 MB | 1,218 MB | 7,602 (4 tools) |
 | Scrapling HTTP | 21/64 (33%) | – | 0.34 s | – | 240 MB | 1,583 MB | 49,861 (17 tools) |
@@ -38,31 +36,37 @@ Search hits: queries, out of 30, with the expected page in the top 5 results.
 
 ## Install
 
-Pull the image first (so the client doesn't time out on the first start while it downloads):
+Build the image from a checkout of FetchWren with Docker and Make installed:
 
 ```sh
-docker pull ghcr.io/belluxx/sharp-search-mcp
+git clone https://github.com/enescala/fetchwren.git
+cd fetchwren
+make build
 ```
 
-Claude Code:
+After a FetchWren image release, you can also install the published image with `docker pull ghcr.io/enescala/fetchwren`. Both methods use the same image name.
+
+Register FetchWren with your MCP client using one of the following commands.
+
+**Claude Code**
 
 ```sh
-claude mcp add -s user sharp-search -- docker run -i --rm --pull=always ghcr.io/belluxx/sharp-search-mcp
+claude mcp add -s user fetchwren -- docker run -i --rm ghcr.io/enescala/fetchwren
 ```
 
-Codex:
+**Codex**
 
 ```sh
-codex mcp add sharp-search -- docker run -i --rm --pull=always ghcr.io/belluxx/sharp-search-mcp
+codex mcp add fetchwren -- docker run -i --rm ghcr.io/enescala/fetchwren
 ```
 
-Pi:
+**Pi**
 
 ```sh
-pi mcp add sharp-search --exposure direct -- docker run -i --rm --pull=always ghcr.io/belluxx/sharp-search-mcp
+pi mcp add fetchwren --exposure direct -- docker run -i --rm ghcr.io/enescala/fetchwren
 ```
 
-For Cursor and VS Code, in one click: [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/install-mcp?name=sharp-search&config=eyJjb21tYW5kIjoiZG9ja2VyIiwiYXJncyI6WyJydW4iLCItaSIsIi0tcm0iLCItLXB1bGw9YWx3YXlzIiwiZ2hjci5pby9iZWxsdXh4L3NoYXJwLXNlYXJjaC1tY3AiXX0=) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect/mcp/install?name=sharp-search&config=%7B%22command%22%3A%22docker%22%2C%22args%22%3A%5B%22run%22%2C%22-i%22%2C%22--rm%22%2C%22--pull%3Dalways%22%2C%22ghcr.io%2Fbelluxx%2Fsharp-search-mcp%22%5D%7D)
+[Install in Cursor](https://cursor.com/install-mcp?name=fetchwren&config=eyJjb21tYW5kIjoiZG9ja2VyIiwiYXJncyI6WyJydW4iLCItaSIsIi0tcm0iLCJnaGNyLmlvL2VuZXNjYWxhL2ZldGNod3JlbiJdfQ==) · [Install in VS Code](https://insiders.vscode.dev/redirect/mcp/install?name=fetchwren&config=%7B%22command%22%3A%22docker%22%2C%22args%22%3A%5B%22run%22%2C%22-i%22%2C%22--rm%22%2C%22ghcr.io%2Fenescala%2Ffetchwren%22%5D%7D)
 
 ## How it works
 
@@ -78,10 +82,10 @@ A fetch sends requests as Safari. If a site blocks it, it is fetched again as th
 of Slack and iMessage. To skip those retries, add `--no-fallbacks`:
 
 ```sh
-docker run -i --rm --pull=always ghcr.io/belluxx/sharp-search-mcp --no-fallbacks
+docker run -i --rm ghcr.io/enescala/fetchwren --no-fallbacks
 ```
 
-## Security stuff
+## Security
 
 - fetch only connects to public IPs, including after redirects, so it can't reach localhost or your
   LAN.
@@ -91,5 +95,5 @@ docker run -i --rm --pull=always ghcr.io/belluxx/sharp-search-mcp --no-fallbacks
 For extra hardening:
 
 ```sh
-docker run -i --rm --pull=always --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --memory 512m ghcr.io/belluxx/sharp-search-mcp
+docker run -i --rm --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --memory 512m ghcr.io/enescala/fetchwren
 ```

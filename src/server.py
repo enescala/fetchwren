@@ -200,7 +200,7 @@ def answer(message):
     if method == "initialize":
         # Nothing this server uses differs between protocol versions.
         result = {"protocolVersion": params.get("protocolVersion") or "2025-11-25", "capabilities": {"tools": {}},
-                  "serverInfo": {"name": "sharp-search", "version": "1.1.1"}}
+                  "serverInfo": {"name": "fetchwren", "version": "1.1.1"}}
     elif method == "ping":
         result = {}
     elif method == "tools/list":
@@ -312,7 +312,7 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
     if "--http" in options:
         start_engine()
-        print(f"sharp-search-mcp: listening on http://0.0.0.0:{HTTP_PORT}/mcp", file=sys.stderr, flush=True)
+        print(f"FetchWren listening on http://0.0.0.0:{HTTP_PORT}/mcp", file=sys.stderr, flush=True)
         ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), Handler).serve_forever()
     else:
         out = protocol_output()
