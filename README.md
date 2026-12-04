@@ -74,7 +74,9 @@ pi mcp add fetchwren --exposure direct -- docker run -i --rm ghcr.io/enescala/fe
 
 - **search** asks a SearXNG instance inside the container, which queries several search engines at once and merges their results
 - **fetch** requests the page with Safari's TLS fingerprint and returns it as Markdown
-- **Bot checks**: challenge scripts run offline in happy-dom, sandboxed
+- **Bot checks**: challenge scripts run offline in happy-dom. FetchWren follows only GET and HEAD navigations.
+
+For a long page, pass the original URL and the returned `snapshot` and `offset` to read the next chunk. If the snapshot has expired, fetch the URL again to start a fresh read. FetchWren keeps up to 2 MiB of the response body and marks the last available chunk when the source exceeds that limit.
 
 ## Blocked pages
 

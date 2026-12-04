@@ -1,6 +1,6 @@
 // Solves JavaScript bot checks. Reads {"url", "html"} on stdin, runs the page's scripts with no
 // network access, and prints the first navigation they trigger as
-// {"method", "url", "body"?, "type"?, "cookie"?}, or {} if there is none within WAIT_MS.
+// {"method", "url", "cookie"?}, or {} if it is not read-only or there is none within WAIT_MS.
 // fetch.py calls this for pages that have scripts but no text.
 //
 // The scripts are untrusted. Deno runs this binary with no permissions except two env vars (see
@@ -42,25 +42,15 @@ const browser = new Browser({
         // The first request loads the page: serve its HTML. Block every other request. happy-dom
         // opens a new window for a navigation, so the first request from any other window is the
         // result. Requests from the page's own window (fetch, beacons) are ignored.
-        async beforeAsyncRequest({ request, window }) {
+        beforeAsyncRequest({ request, window }) {
           if (!pageWindow) {
             pageWindow = window;
             return new window.Response(page.html, { headers: { "content-type": "text/html; charset=utf-8" } });
           }
           if (!next && window !== pageWindow) {
-            next = { method: request.method, url: request.url, cookie: window.document.cookie || undefined };
-            if (!["GET", "HEAD"].includes(request.method)) {
-              next.type = request.headers.get("content-type") ?? undefined;
-              // happy-dom always sends forms as multipart. Browsers use urlencoded when all
-              // fields are text, and that's what sites expect.
-              const fields = next.type?.startsWith("multipart/form-data") ? [...(await request.clone().formData())] : [];
-              if (fields.length && fields.every(([, value]) => typeof value === "string")) {
-                next.body = new URLSearchParams(fields).toString();
-                next.type = "application/x-www-form-urlencoded";
-              } else {
-                next.body = await request.text();
-              }
-            }
+            next = ["GET", "HEAD"].includes(request.method)
+              ? { method: request.method, url: request.url, cookie: window.document.cookie || undefined }
+              : {};
             sent();
           }
           return new window.Response(null, { status: 204 });
@@ -84,5 +74,5 @@ try {
 } catch {
   // If happy-dom crashes, report no navigation.
 }
-process.stdout.write(JSON.stringify(next ?? {}) + "\n");
+fs.writeFileSync(1, JSON.stringify(next ?? {}) + "\n");
 process.exit(0);

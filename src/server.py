@@ -34,6 +34,7 @@ KEPT_PAGES = 16
 # Concurrent tool calls. SearXNG idles at about 140 MB, and a fetch uses up to 75 MB.
 WORK = threading.BoundedSemaphore(4)
 MAX_BODY = 1 << 20
+PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18")
 
 TOOLS = [
     {
@@ -51,12 +52,13 @@ TOOLS = [
     },
     {
         "name": "fetch",
-        "description": "Fetch a web page as Markdown. Reads pages that other fetch tools often can't, such as Reddit and sites behind bot checks. Long pages are split into chunks; to continue, pass the offset given at the end of the previous chunk.",
+        "description": "Fetch a web page as Markdown. Reads pages that other fetch tools often can't, such as Reddit and sites behind bot checks. For long pages, pass the same URL and the snapshot and offset returned with the previous chunk.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "url": {"type": "string", "description": "http or https URL"},
                 "offset": {"type": "number", "description": "Character offset to start from (default 0)"},
+                "snapshot": {"type": "string", "description": "Snapshot ID from the previous chunk, required for a positive offset"},
             },
             "required": ["url"],
         },
@@ -151,16 +153,18 @@ pages = OrderedDict()
 pages_lock = threading.Lock()
 
 
-def page_part(address, offset):
-    with pages_lock:
-        page = pages.get(address) if offset > 0 else None
-    if page is None:
-        page = fetch.fetch(address)
+def page_part(address, offset, snapshot):
+    if snapshot is not None:
         with pages_lock:
-            pages[address] = page
-            pages.move_to_end(address)
-            while len(pages) > KEPT_PAGES:
-                pages.popitem(last=False)
+            saved = pages.get(snapshot) if isinstance(snapshot, str) else None
+            if saved is None or saved[0] != address:
+                raise ToolError("Unknown or expired snapshot for this URL. Fetch again without an offset or snapshot.")
+            pages.move_to_end(snapshot)
+            page = saved[1]
+    elif offset > 0:
+        raise ToolError("A continuation needs the snapshot from the previous chunk. Fetch again to start over.")
+    else:
+        page = fetch.fetch(address)
     text = page["text"]
     start = min(max(0, offset), len(text))
     end = min(len(text), start + PAGE_CHARACTERS)
@@ -168,7 +172,15 @@ def page_part(address, offset):
     if start == 0:
         part = (f"# {page['title']}\n" if page["title"] else "") + f"{page['url']}\n\n{part}"
     if end < len(text):
-        part += f"\n\n[Characters {start}-{end} of {len(text)}. Use offset={end} to continue]"
+        if snapshot is None:
+            snapshot = secrets.token_urlsafe(16)
+            with pages_lock:
+                pages[snapshot] = (address, page)
+                while len(pages) > KEPT_PAGES:
+                    pages.popitem(last=False)
+        part += f"\n\n[Characters {start}-{end} of {len(text)}. Use offset={end} and snapshot={snapshot} to continue]"
+    elif page.get("truncated"):
+        part += f"\n\n[Download truncated at {fetch.MAX_BYTES} bytes. The source has more content.]"
     return part
 
 
@@ -187,7 +199,7 @@ def call_tool(name, arguments):
         return search_text(searxng(query), max(1, min(number(arguments.get("limit"), DEFAULT_LIMIT), MAX_LIMIT)))
     if name == "fetch":
         address = arguments.get("url").strip() if isinstance(arguments.get("url"), str) else ""
-        return page_part(address, number(arguments.get("offset"), 0))
+        return page_part(address, number(arguments.get("offset"), 0), arguments.get("snapshot"))
     raise ToolError(f"Unknown tool: {name}")
 
 
@@ -198,8 +210,8 @@ def answer(message):
     params = message.get("params") if isinstance(message.get("params"), dict) else {}
     method = message.get("method")
     if method == "initialize":
-        # Nothing this server uses differs between protocol versions.
-        result = {"protocolVersion": params.get("protocolVersion") or "2025-11-25", "capabilities": {"tools": {}},
+        version = params.get("protocolVersion")
+        result = {"protocolVersion": version if version in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0], "capabilities": {"tools": {}},
                   "serverInfo": {"name": "fetchwren", "version": "1.1.1"}}
     elif method == "ping":
         result = {}
@@ -285,6 +297,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send(404)
         elif origin not in ("localhost", "127.0.0.1", "::1"):
             self.send(403)
+        elif "MCP-Protocol-Version" in self.headers and self.headers["MCP-Protocol-Version"] not in PROTOCOL_VERSIONS:
+            self.close_connection = True
+            self.send(400)
         else:
             return True
         return False

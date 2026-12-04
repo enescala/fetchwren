@@ -1,4 +1,4 @@
-"""Fetch a web page and convert it to Markdown: {"url", "title", "text"}.
+"""Fetch a web page as {"url", "title", "text"}, with "truncated": true when the body exceeds MAX_BYTES.
 
 Only public IPs are reached: the host and every redirect target are resolved and checked, and curl
 is pinned to the checked IP. A page with scripts but no text is treated as a JavaScript bot check:
@@ -11,10 +11,11 @@ import ipaddress
 import json
 import os
 import re
-import socket
+import selectors
 import subprocess
 import sys
 import time
+from select import PIPE_BUF
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 import lxml.etree
@@ -28,12 +29,15 @@ MAX_REDIRECTS = 5
 TIMEOUT = 30
 MAX_ADDRESS = 500
 CHALLENGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "challenge")
+RESOLVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resolve.py")
 ROUNDS = 2
 # A page with scripts, less text and fewer links than this may be a bot check that answers like a
 # page. Short pages and JavaScript apps look the same.
 SPARSE = 1000
 SPARSE_LINKS = 10
 CHALLENGE_SECONDS = 10
+# Maximum encoded navigation (URL, method and cookies), including the trailing newline.
+CHALLENGE_OUTPUT_BYTES = 64 << 10
 # RLIMIT_DATA for challenge.mjs. It reserves about 370 MB at start, so this leaves it about 400 MB.
 CHALLENGE_KB = 768 << 10
 NAT64 = ipaddress.ip_network("64:ff9b::/96")
@@ -59,11 +63,23 @@ class Unreadable(Exception):
     """An error message for the agent, when a page can't be read."""
 
 
+class DeadlineExceeded(Unreadable):
+    def __init__(self):
+        super().__init__("could not load the page: timed out")
+
+
+def remaining(deadline):
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise DeadlineExceeded()
+    return seconds
+
+
 def inline(text):
     return re.sub(r"\s+", " ", text or "")
 
 
-def render(node, base, out):
+def render(node, page_url, link_base, out):
     tag = node.tag if isinstance(node.tag, str) else None
     if tag is None or tag in DROPPED or node.get("role") in DROPPED_ROLES or node.get("hidden") is not None or node.get("aria-hidden") == "true":
         return
@@ -73,7 +89,7 @@ def render(node, base, out):
     if tag == "pre":
         out.append("\n\n```\n" + node.text_content().strip("\n") + "\n```\n\n")
         return
-    if tag == "tr" and (row := cells(node, base)) is not None:
+    if tag == "tr" and (row := cells(node, page_url, link_base)) is not None:
         if any(row):
             out.append("\n| " + " | ".join(row))
         return
@@ -89,26 +105,29 @@ def render(node, base, out):
     start = len(out)
     out.append(inline(node.text))
     for child in node:
-        render(child, base, out)
+        render(child, page_url, link_base, out)
         out.append(inline(child.tail))
-    if tag == "a":
-        href = urljoin(base, node.get("href") or "")
+    if tag == "a" and node.get("href") is not None:
+        try:
+            href = urljoin(link_base, node.get("href").strip())
+        except ValueError:
+            return
         label = "".join(out[start:]).strip()
-        if label and href.startswith(("http://", "https://")) and urldefrag(href)[0] != urldefrag(base)[0] and len(href) <= MAX_ADDRESS:
+        if label and len(href) <= MAX_ADDRESS and href.startswith(("http://", "https://")) and urldefrag(href)[0] != urldefrag(page_url)[0]:
             # A link within the site is written from the site's root, when that leads back to the same address.
-            path = href.removeprefix(urljoin(base, "/")[:-1])
-            out[start:] = [f"[{label}]({path if urljoin(base, path) == href else href})"]
+            path = href.removeprefix(urljoin(page_url, "/")[:-1])
+            out[start:] = [f"[{label}]({path if urljoin(page_url, path) == href else href})"]
 
     if tag in BLOCKS or tag in HEADINGS:
         out.append("\n\n")
 
 
-def cells(row, base):
+def cells(row, page_url, link_base):
     """The cells of a table row, when the row is one line. None for a row that lays out a page, with a long text, code or another table: its cells are blocks."""
     found = list(row.iter("td", "th"))
     if not found or list(row.iter("pre", "table")) or any(len(inline(cell.text_content())) > CELL for cell in found):
         return None
-    return [inline(text_of([cell], base)) for cell in found]
+    return [inline(text_of([cell], page_url, link_base)) for cell in found]
 
 
 def move_into_place(source, anchor):
@@ -150,10 +169,10 @@ def place_streamed(roots):
                 move_into_place(moved, end)
 
 
-def text_of(nodes, base):
+def text_of(nodes, page_url, link_base):
     out = []
     for node in nodes:
-        render(node, base, out)
+        render(node, page_url, link_base, out)
     lines, code = [], False
     for line in "".join(out).split("\n"):
         if line.strip() == "```":
@@ -170,11 +189,18 @@ def page_text(body, base, charset):
     title = document.findtext(".//title") or ""
     # lxml parses content after </html> as extra root elements.
     roots = [document, *document.itersiblings()]
+    try:
+        href = document.xpath("string((//base[@href])[1]/@href)")
+        link_base = urljoin(base, href.strip())
+        if urlsplit(link_base).scheme in ("data", "javascript"):
+            link_base = base
+    except ValueError:
+        link_base = base
     place_streamed(roots)
-    text = text_of(roots, base)
+    text = text_of(roots, base, link_base)
     mains = document.xpath("//main") or document.xpath("//article")
     if len(mains) == 1:
-        main = text_of(mains, base)
+        main = text_of(mains, base, link_base)
         if len(main) * 2 > len(text):
             text = main
     return inline(title).strip(), text
@@ -211,7 +237,20 @@ def public(ip):
     return ip.is_global and not ip.is_multicast
 
 
-def pin(session, address):
+def resolve(host, port, deadline):
+    # getaddrinfo has no timeout. A separate process lets us cancel and reap a stalled
+    # system resolver without leaking threads or delaying unrelated fetches.
+    try:
+        result = subprocess.run([sys.executable, "-IS", RESOLVER, host, str(port)], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=remaining(deadline), check=True)
+    except subprocess.TimeoutExpired:
+        raise DeadlineExceeded() from None
+    except (OSError, subprocess.CalledProcessError):
+        raise Unreadable(f"could not resolve {host}") from None
+    return result.stdout.decode("ascii").strip()
+
+
+def pin(session, address, deadline):
     """Pin the session's next request to a checked IP, so that curl never does its own DNS lookup."""
     parts = urlsplit(address)
     try:
@@ -220,12 +259,7 @@ def pin(session, address):
         port = None
     if parts.scheme not in ("http", "https") or not parts.hostname or port is None:
         raise Unreadable(f"not an http(s) URL: {address}")
-    try:
-        found = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
-    except (OSError, UnicodeError):
-        raise Unreadable(f"could not resolve {parts.hostname}")
-    # Containers often have no IPv6 route.
-    ip = min((info[4][0] for info in found), key=lambda ip: ":" in ip)
+    ip = resolve(parts.hostname, port, deadline)
     if not public(ip):
         raise Unreadable(f"{parts.hostname} is not a public address")
     # curl_cffi doesn't build the curl_slist that CONNECT_TO takes.
@@ -233,15 +267,15 @@ def pin(session, address):
     session.curl_options = {CurlOpt.CONNECT_TO: ffi.gc(pinned, lib.curl_slist_free_all)}
 
 
-def load(session, deadline, method, address, data=None, headers=None):
+def load(session, deadline, method, address):
     """Redirects are followed here, not by curl, so that each target is checked."""
     for _ in range(MAX_REDIRECTS + 1):
-        pin(session, address)
+        pin(session, address, deadline)
         # The timeout argument only limits connecting and stalling, so a slow steady response
         # would never time out. 0 would mean no limit.
-        session.curl_options[CurlOpt.TIMEOUT_MS] = max(1, int((deadline - time.monotonic()) * 1000))
+        session.curl_options[CurlOpt.TIMEOUT_MS] = max(1, int(remaining(deadline) * 1000))
         try:
-            response = session.request(method, address, data=data, headers=headers, timeout=20, allow_redirects=False, stream=True)
+            response = session.request(method, address, timeout=20, allow_redirects=False, stream=True)
         except Exception as error:
             raise Unreadable(f"could not load the page: {str(error).split('. See ')[0]}")
         location = response.headers.get("location")
@@ -249,8 +283,6 @@ def load(session, deadline, method, address, data=None, headers=None):
             break
         response.close()
         address = urljoin(address, location)
-        if response.status_code == 303 or (method == "POST" and response.status_code in (301, 302)):
-            method, data, headers = "GET", None, None
     else:
         raise Unreadable("could not load the page: too many redirects")
     try:
@@ -260,10 +292,14 @@ def load(session, deadline, method, address, data=None, headers=None):
         kind = response.headers.get("content-type", "text/html").split(";")[0].strip().lower()
         if not (kind.startswith("text/") or kind.endswith(("json", "xml", "javascript"))):
             raise Unreadable(f"not a text page: {kind}")
-        body = b""
+        body = bytearray()
+        truncated = False
         for chunk in response.iter_content():
-            body += chunk
-            if len(body) >= MAX_BYTES:
+            remaining(deadline)
+            room = MAX_BYTES - len(body)
+            body.extend(chunk[:room])
+            if len(chunk) > room:
+                truncated = True
                 break
         check_blocked(response.status_code, body)
     except Unreadable:
@@ -272,24 +308,58 @@ def load(session, deadline, method, address, data=None, headers=None):
         raise Unreadable(f"could not load the page: {str(error).split('. See ')[0]}")
     finally:
         response.close()
-    return address, kind, charset_of(response, body), body
+    return address, kind, charset_of(response, body), bytes(body), truncated
 
 
-def run_scripts(address, html):
+def run_scripts(address, html, deadline):
     """Return the navigation that the page's scripts trigger, {} if none, or None if the run fails."""
     # The shell becomes challenge.mjs, so that the timeout kills the right process.
     command = ["/bin/sh", "-c", f'ulimit -d {CHALLENGE_KB} && exec "$0"', CHALLENGE]
+    deadline = min(deadline, time.monotonic() + CHALLENGE_SECONDS)
+    pending = memoryview(json.dumps({"url": address, "html": html}).encode())
+    output = bytearray()
+    if time.monotonic() >= deadline:
+        return None
     try:
-        answer = subprocess.run(command, input=json.dumps({"url": address, "html": html}).encode(), capture_output=True, timeout=CHALLENGE_SECONDS, check=True)
-        step = json.loads(answer.stdout)
-    except Exception:
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+            try:
+                # Feed input and drain output concurrently. Neither pipe may block the deadline.
+                with selectors.DefaultSelector() as pipes:
+                    pipes.register(child.stdin, selectors.EVENT_WRITE)
+                    pipes.register(child.stdout, selectors.EVENT_READ)
+                    while pipes.get_map():
+                        left = deadline - time.monotonic()
+                        if left <= 0:
+                            return None
+                        for key, _ in pipes.select(left):
+                            if key.fileobj is child.stdin:
+                                try:
+                                    pending = pending[os.write(key.fd, pending[:PIPE_BUF]):]
+                                except BrokenPipeError:
+                                    pending = b""
+                                if not pending:
+                                    pipes.unregister(child.stdin)
+                                    child.stdin.close()
+                            else:
+                                chunk = os.read(key.fd, min(8192, CHALLENGE_OUTPUT_BYTES + 1 - len(output)))
+                                if not chunk:
+                                    pipes.unregister(child.stdout)
+                                output.extend(chunk)
+                                if len(output) > CHALLENGE_OUTPUT_BYTES:
+                                    return None
+                if child.wait(timeout=max(0, deadline - time.monotonic())):
+                    return None
+            finally:
+                child.kill()
+        step = json.loads(output)
+    except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
         return None
     return step if isinstance(step, dict) else None
 
 
-def challenge(session, address, html):
-    step = run_scripts(address, html)
-    if not step or not isinstance(step.get("url"), str) or not isinstance(step.get("method"), str):
+def challenge(session, address, html, deadline):
+    step = run_scripts(address, html, deadline)
+    if not step or step.get("method") not in ("GET", "HEAD") or not isinstance(step.get("url"), str):
         return None
     site = urlsplit(address)
     target = urlsplit(step["url"])
@@ -299,7 +369,7 @@ def challenge(session, address, html):
         name, _, value = pair.strip().partition("=")
         if name:
             session.cookies.set(name, value, domain=site.hostname)
-    return step["method"], step["url"], step.get("body"), {"content-type": step["type"]} if step.get("type") else None
+    return step["method"], step["url"]
 
 
 def fetch_in(session, address, deadline):
@@ -307,20 +377,32 @@ def fetch_in(session, address, deadline):
     request = ("GET", address)
     shown = None
     for sent_on in range(ROUNDS + 1):
-        url, kind, charset, body = load(session, deadline, *request)
+        url, kind, charset, body, truncated = load(session, deadline, *request)
+        remaining(deadline)
+        page = {"url": shown or url, "title": ""}
+        if truncated:
+            page["truncated"] = True
         if kind not in ("text/html", "application/xhtml+xml") or not body.strip():
-            return {"url": shown or url, "title": "", "text": body.decode(charset or "utf-8", errors="replace")}, False
-        title, text = page_text(body, url, charset)
+            page["text"] = body.decode(charset or "utf-8", errors="replace")
+            return page, False
+        try:
+            title, text = page_text(body, url, charset)
+        except lxml.etree.ParserError:
+            if not truncated:
+                raise
+            # The retained prefix may end before the first renderable element.
+            title, text = "", ""
         scripted = b"<script" in body.lower()
-        if text or sent_on == ROUNDS or not scripted:
+        if text or truncated or sent_on == ROUNDS or not scripted:
             break
-        request = challenge(session, url, body.decode(charset or "utf-8", errors="replace"))
+        request = challenge(session, url, body.decode(charset or "utf-8", errors="replace"), deadline)
         if request is None:
             break
         # Report the requested URL, not the bot check's.
         shown = shown or url
-    sparse = scripted and len(text) < SPARSE and links(body) < SPARSE_LINKS
-    return {"url": shown or url, "title": title, "text": text}, sparse
+    sparse = not truncated and scripted and len(text) < SPARSE and links(body) < SPARSE_LINKS
+    page.update(title=title, text=text)
+    return page, sparse
 
 
 # MARK: Fallbacks
@@ -352,25 +434,31 @@ def check_blocked(status, body=b""):
 
 
 def fetch(address):
-    """Fetch `address` as {"url", "title", "text"}. Raises Unreadable on failure."""
+    """Fetch a page as Markdown. Raises Unreadable on failure."""
     deadline = time.monotonic() + TIMEOUT
     page = refusal = None
     try:
         with requests.Session(impersonate="safari") as session:
             page, sparse = fetch_in(session, address, deadline)
+        remaining(deadline)
         if not (FALLBACKS and sparse):
             return page
     except Blocked as error:
         refusal = error
     for agent in AGENTS:
+        remaining(deadline)
         try:
             with requests.Session(headers={"user-agent": agent}) as session:
                 other, _ = fetch_in(session, address, deadline)
+            remaining(deadline)
+        except DeadlineExceeded:
+            raise
         except Unreadable:
             continue
         # Some sites answer the agents they don't serve with an empty page.
         if len(other["text"]) > (len(page["text"]) if page else 0):
             return other
+    remaining(deadline)
     if page:
         return page
     raise refusal

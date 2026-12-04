@@ -1,13 +1,16 @@
 """Offline tests, run inside the image with networking disabled (make test)."""
 
+import http.client
 import http.server
 import io
 import json
+import re
 import resource
-import socket
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
@@ -24,6 +27,26 @@ def text(result):
 
 
 class Protocol(unittest.TestCase):
+    def test_version_negotiation(self):
+        for requested, expected in [("2025-06-18", "2025-06-18"), ("2099-01-01", "2025-11-25"), ([], "2025-11-25")]:
+            with self.subTest(requested=requested):
+                reply = server.answer({"id": 1, "method": "initialize", "params": {"protocolVersion": requested}})
+                self.assertEqual(reply["result"]["protocolVersion"], expected)
+
+    def test_http_protocol_version(self):
+        site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        self.addCleanup(site.server_close)
+        self.addCleanup(site.shutdown)
+        for version, status in [(None, 200), ("2025-11-25", 200), ("unknown", 400)]:
+            with self.subTest(version=version):
+                conn = http.client.HTTPConnection("127.0.0.1", site.server_port, timeout=2)
+                try:
+                    conn.request("POST", "/mcp", '{"id":1,"method":"ping"}', {"MCP-Protocol-Version": version} if version else {})
+                    self.assertEqual(conn.getresponse().status, status)
+                finally:
+                    conn.close()
+
     def test_messages(self):
         initialized = server.answer({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
         self.assertEqual(initialized["result"]["protocolVersion"], "2025-11-25")
@@ -108,30 +131,49 @@ class Search(unittest.TestCase):
 
 
 class Chunks(unittest.TestCase):
-    def test_chunks(self):
-        loads = []
-
-        def load(address):
-            loads.append(address)
-            if address != "https://one.example/":
-                raise fetch.Unreadable("could not load the page")
-            return {"url": address, "title": "One", "text": "a" * 40010}
-
+    def setUp(self):
         server.pages.clear()
-        with mock.patch.object(fetch, "fetch", load):
-            first = text(call("fetch", {"url": " https://one.example/ "}))
-            rest = text(call("fetch", {"url": "https://one.example/", "offset": 40000}))
-            past = text(call("fetch", {"url": "https://one.example/", "offset": 50000}))
-            again = text(call("fetch", {"url": "https://one.example/"}))
-            refused = call("fetch", {"url": "https://other.example/", "offset": 10})
-        self.assertTrue(first.startswith("# One\nhttps://one.example/\n\naaa"), first[:40])
-        self.assertTrue(first.endswith("[Characters 0-40000 of 40010. Use offset=40000 to continue]"), first[-80:])
-        self.assertEqual((rest, past, again), ("a" * 10, "(offset is past the end of the page)", first))
-        self.assertEqual((text(refused), refused["isError"]), ("could not load the page", True))
-        self.assertEqual(loads, ["https://one.example/", "https://one.example/", "https://other.example/"], "later chunks come from the cache")
+        self.addCleanup(server.pages.clear)
+        self.url = "https://one.example/"
+
+    def first_chunk(self):
+        first = text(call("fetch", {"url": f" {self.url} "}))
+        self.assertTrue(first.startswith(f"# One\n{self.url}\n\n"), first[:50])
+        match = re.search(r"Use offset=(\d+) and snapshot=([\w-]+) to continue\]$", first)
+        self.assertIsNotNone(match)
+        return {"url": self.url, "offset": int(match[1]), "snapshot": match[2]}
+
+    def test_chunks_stay_with_their_snapshot(self):
+        original = {"url": self.url, "title": "One", "text": "a" * 40010}
+        updated = {**original, "text": "b" * 40010}
+        with mock.patch.object(fetch, "fetch", side_effect=[original, updated]) as load:
+            first, second = self.first_chunk(), self.first_chunk()
+            self.assertEqual(text(call("fetch", first)), "a" * 10)
+            self.assertEqual(text(call("fetch", second)), "b" * 10)
+            self.assertEqual(text(call("fetch", {**first, "offset": 50000})), "(offset is past the end of the page)")
+            self.assertTrue(call("fetch", {**first, "url": "https://other.example/"})["isError"])
+            self.assertTrue(call("fetch", {"url": self.url, "offset": 40000})["isError"])
+            self.assertEqual(load.call_count, 2)
+
+    def test_expired_snapshot_is_reported_without_refetching(self):
+        with mock.patch.object(server, "KEPT_PAGES", 1), mock.patch.object(fetch, "fetch", return_value={
+            "url": self.url, "title": "One", "text": "x" * 40001,
+        }) as load:
+            first = self.first_chunk()
+            self.first_chunk()
+            result = call("fetch", first)
+            self.assertTrue(result["isError"])
+            self.assertIn("expired snapshot", text(result))
+            self.assertEqual(load.call_count, 2)
 
 
 class Markdown(unittest.TestCase):
+    def test_first_base_href_resolves_relative_links(self):
+        url = "https://site.test/news/page"
+        for base, target in [("../manual/", "/manual/intro"), ("https://docs.test/v2/", "https://docs.test/v2/intro")]:
+            with self.subTest(base=base):
+                body = f'<html><head><base target="_self"><base href="{base}"><base href="/ignored/"></head><body><main><a href="intro">Intro</a></main></body></html>'
+                self.assertEqual(fetch.page_text(body.encode(), url, "utf-8")[1], f"[Intro]({target})")
     def test_content_after_html_and_in_templates_with_undeclared_utf8(self):
         body = "<html><body><main><p>Post</p></main></body></html><template><p>A reply, sent after the page ✓</p></template>".encode()
         response = type("Response", (), {"charset_encoding": None})
@@ -175,10 +217,32 @@ BOT_CHECK = (b'<form method="GET" action="/checked"><input type="hidden" name="s
 
 class Challenge(unittest.TestCase):
     def run_scripts(self, html):
-        return fetch.run_scripts("https://site.test/checked", html)
+        return fetch.run_scripts("https://site.test/checked", html, time.monotonic() + 30)
 
     def test_solves_bot_check(self):
         self.assertEqual(self.run_scripts(BOT_CHECK.decode()), {"method": "GET", "url": "https://site.test/checked?solution=abab", "cookie": "passed=1"})
+
+    def test_output_limit(self):
+        # For an idle page, the complete valid response is "{}\n".
+        with mock.patch.object(fetch, "CHALLENGE_OUTPUT_BYTES", 3):
+            self.assertEqual(self.run_scripts("<p>Hello</p>"), {})
+        with mock.patch.object(fetch, "CHALLENGE_OUTPUT_BYTES", 2):
+            self.assertIsNone(self.run_scripts("<p>Hello</p>"))
+
+    def test_only_read_only_navigation_is_forwarded(self):
+        self.assertEqual(self.run_scripts(BOT_CHECK.decode().replace('method="GET"', 'method="POST"')), {})
+        session = mock.Mock()
+        url = "https://site.test/checked"
+        for method in ("GET", "HEAD", "POST", "DELETE"):
+            step = {"url": url, "method": method, "body": "unused", "cookie": "check=1"}
+            with self.subTest(method), mock.patch.object(fetch, "run_scripts", return_value=step):
+                session.reset_mock()
+                request = fetch.challenge(session, url, "", time.monotonic() + 1)
+                if method in ("GET", "HEAD"):
+                    self.assertEqual(request, (method, url))
+                else:
+                    self.assertIsNone(request)
+                    session.cookies.set.assert_not_called()
 
     def test_memory_is_limited(self):
         # Arrays are on the JavaScript heap; typed arrays are outside it.
@@ -192,6 +256,17 @@ class Challenge(unittest.TestCase):
         with mock.patch.object(fetch, "CHALLENGE_SECONDS", 1):
             self.assertIsNone(self.run_scripts("<script>for (;;);</script>"))
 
+    def test_fetch_deadline_shortens_runner_timeout(self):
+        # Stand in for a busy runner using sleep, which ignores the input.
+        with tempfile.TemporaryDirectory() as directory:
+            runner = Path(directory) / "runner"
+            runner.write_text("#!/bin/sh\nexec sleep 10\n")
+            runner.chmod(0o700)
+            start = time.monotonic()
+            with mock.patch.object(fetch, "CHALLENGE", str(runner)):
+                self.assertIsNone(fetch.run_scripts("https://site.test/", "hello", start + 0.15))
+            self.assertLess(time.monotonic() - start, 2)
+
     def test_no_file_or_network_access_after_escaping_vm(self):
         html = ('<script>const host = document.constructor.constructor("return globalThis")(); const tried = [];'
                 'try { host.Deno.readTextFileSync("/etc/hostname"); tried.push("read") } catch (e) { tried.push(e.name) }'
@@ -200,6 +275,16 @@ class Challenge(unittest.TestCase):
 
 
 class Addresses(unittest.TestCase):
+    def test_stalled_resolver_obeys_fetch_deadline(self):
+        with tempfile.NamedTemporaryFile(suffix=".py") as script:
+            script.write(b"import time\ntime.sleep(10)\n")
+            script.flush()
+            start = time.monotonic()
+            with mock.patch.object(fetch, "RESOLVER", script.name), mock.patch.object(fetch, "TIMEOUT", 0.1):
+                with self.assertRaises(fetch.DeadlineExceeded):
+                    fetch.fetch("https://site.test/")
+            self.assertLess(time.monotonic() - start, 2)
+
     def test_rejects_non_public_ips(self):
         for address in ["http://127.0.0.1/", "http://localhost:8080/", "http://10.0.0.1/", "http://172.17.0.1/", "http://192.168.1.1/",
                         "http://169.254.169.254/latest/meta-data/", "http://100.64.0.1/", "http://224.0.0.1/", "http://0.0.0.0/",
@@ -234,6 +319,10 @@ class Site(http.server.BaseHTTPRequestHandler):
             self.answer(302, location=f"http://127.0.0.2:{port}/page")
         elif path == "/page":
             self.answer(200, b"<title>Arrived</title><p>Arrived</p>")
+        elif path == "/plain":
+            self.answer(200, b"0123456789", kind="text/plain")
+        elif path == "/article":
+            self.answer(200, b"<!-- comment before the article --><p>Hello</p>")
         elif path == "/checked":
             passed = query.get("solution") == ["abab"] and "passed=1" in (self.headers.get("cookie") or "")
             self.answer(200, b"<p>Welcome</p>" if passed else BOT_CHECK)
@@ -307,11 +396,35 @@ class Fetching(unittest.TestCase):
 
     def test_curl_uses_the_checked_ip(self):
         # curl can't resolve site.test without network.
-        def getaddrinfo(host, port, **options):
-            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))] if host == "site.test" else []
-
-        with mock.patch.object(fetch.socket, "getaddrinfo", getaddrinfo):
+        with mock.patch.object(fetch, "resolve", return_value="127.0.0.1") as resolve:
             self.assertEqual(fetch.fetch(f"http://site.test:{self.site.server_port}/page")["text"], "Arrived")
+            resolve.assert_called_once_with("site.test", self.site.server_port, mock.ANY)
+
+    def test_download_limit_and_last_chunk_notice(self):
+        url = self.base + "/plain"
+        with mock.patch.object(fetch, "MAX_BYTES", 10):
+            self.assertEqual(fetch.fetch(url), {"url": url, "title": "", "text": "0123456789"})
+        with mock.patch.object(fetch, "MAX_BYTES", 5), mock.patch.object(server, "PAGE_CHARACTERS", 3):
+            self.assertEqual(fetch.fetch(url), {"url": url, "title": "", "text": "01234", "truncated": True})
+            first = text(call("fetch", {"url": url}))
+            self.assertNotIn("truncated", first)
+            token = re.search(r"snapshot=([\w-]+)", first)[1]
+            last = text(call("fetch", {"url": url, "offset": 3, "snapshot": token}))
+            self.assertEqual(last, "34\n\n[Download truncated at 5 bytes. The source has more content.]")
+
+    def test_truncated_html_before_first_element(self):
+        with mock.patch.object(fetch, "MAX_BYTES", 8):
+            result = call("fetch", {"url": self.base + "/article"})
+            self.assertFalse(result.get("isError"))
+            self.assertIn("Download truncated at 8 bytes", text(result))
+
+    def test_exhausted_budget_stops_fallbacks(self):
+        with mock.patch.object(fetch.time, "monotonic", side_effect=[0, fetch.TIMEOUT]), mock.patch.object(
+            fetch, "fetch_in", side_effect=fetch.Blocked("refused")
+        ) as attempt:
+            with self.assertRaises(fetch.DeadlineExceeded):
+                fetch.fetch(self.base)
+            self.assertEqual(attempt.call_count, 1)
 
     def test_bot_check(self):
         self.assertEqual(fetch.fetch(self.base + "/checked"), {"url": self.base + "/checked", "title": "", "text": "Welcome"})
