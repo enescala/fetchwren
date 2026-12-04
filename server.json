@@ -1,17 +1,17 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.Belluxx/sharp-search",
-  "title": "sharp-search",
-  "description": "Web search and page fetching, passing bot challenges. No config, no API keys.",
+  "name": "io.github.enescala/fetchwren",
+  "title": "FetchWren",
+  "description": "A self-hosted MCP server that searches the web and returns pages as Markdown for AI agents.",
   "repository": {
-    "url": "https://github.com/Belluxx/sharp-search",
+    "url": "https://github.com/enescala/fetchwren",
     "source": "github"
   },
   "version": "1.1.1",
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/belluxx/sharp-search-mcp:1.1.1",
+      "identifier": "ghcr.io/enescala/fetchwren:1.1.1",
       "transport": {
         "type": "stdio"
       }

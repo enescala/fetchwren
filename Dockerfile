@@ -11,7 +11,7 @@ RUN case "$TARGETARCH" in \
  && deno compile --frozen --no-prompt --target "$target" --allow-env=WS_NO_BUFFER_UTIL,WS_NO_UTF_8_VALIDATE --output challenge challenge.mjs
 
 FROM searxng/searxng:2026.11.23-a7163d091
-LABEL io.modelcontextprotocol.server.name="io.github.Belluxx/sharp-search"
+LABEL io.modelcontextprotocol.server.name="io.github.enescala/fetchwren"
 COPY --from=challenge /build/challenge /app/challenge
 COPY --chown=searxng:searxng searxng/settings.yml /etc/searxng/settings.yml
 COPY src/server.py src/fetch.py /app/

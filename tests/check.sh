@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end tests of both transports against the live web (make check). Needs Docker and curl.
 set -u
-IMAGE=${1:-sharp-search-mcp}
+IMAGE=${1:-ghcr.io/enescala/fetchwren}
 PASS=0
 FAIL=0
 
@@ -28,7 +28,7 @@ out=$(printf '%s\n' "$INIT" '{"jsonrpc":"2.0","method":"notifications/initialize
   "$(call 2 fetch '{"url":"https://example.com/"}')" \
   "$(call 3 fetch '{"url":"http://192.168.1.1/"}')" \
   "$(call 4 search '{"query":"!!w wikipedia"}')" | docker run -i --rm "$IMAGE" 2>/dev/null)
-check "initialize" "$out" '"serverInfo": {"name": "sharp-search"'
+check "initialize" "$out" '"serverInfo": {"name": "fetchwren"'
 check "stdout has only JSON-RPC" "lines=$(grep -cv '^{"jsonrpc"' <<<"$out")" "lines=0"
 check "search" "$(grep '"id": 1' <<<"$out")" "${SEARCHED[@]}"
 check "fetch" "$(grep '"id": 2' <<<"$out")" '# Example Domain'

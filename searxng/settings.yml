@@ -9,7 +9,7 @@ use_default_settings:
       - brave.videos
       - brave.news
 general:
-  contact_url: mailto:sharp-search@github---project.com
+  contact_url: https://github.com/enescala/fetchwren
 server:
   limiter: false
   image_proxy: false

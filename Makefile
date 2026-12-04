@@ -1,4 +1,4 @@
-IMAGE := sharp-search-mcp
+IMAGE := ghcr.io/enescala/fetchwren
 PYTHON := /usr/local/searxng/.venv/bin/python
 
 .PHONY: build test check bots

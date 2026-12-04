@@ -1,29 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1050 434" width="1050" height="434" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
-  <title>How sharp-search-mcp works</title>
+  <title>How FetchWren works</title>
   <style>
-    .box { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1; shape-rendering: crispEdges; }
-    .bar { fill: #cf222e; shape-rendering: crispEdges; }
-    .container { fill: none; stroke: #afb8c1; stroke-width: 1; stroke-dasharray: 4 4; shape-rendering: crispEdges; }
-    .line { fill: none; stroke: #8c959f; stroke-width: 1.25; }
-    .head { fill: #8c959f; }
-    .icon { fill: none; stroke: #59636e; stroke-width: 1.5; stroke-linejoin: miter; }
-    .icon.own { stroke: #cf222e; }
-    .title { fill: #1f2328; font-size: 14px; font-weight: 600; }
+    .box { fill: #F7F1FA; stroke: #D8CADF; stroke-width: 1; shape-rendering: crispEdges; }
+    .bar { fill: #087E73; shape-rendering: crispEdges; }
+    .container { fill: none; stroke: #9D8AA7; stroke-width: 1; stroke-dasharray: 4 4; shape-rendering: crispEdges; }
+    .line { fill: none; stroke: #97889F; stroke-width: 1.25; }
+    .head { fill: #97889F; }
+    .icon { fill: none; stroke: #65556E; stroke-width: 1.5; stroke-linejoin: miter; }
+    .icon.own { stroke: #087E73; }
+    .title { fill: #362242; font-size: 14px; font-weight: 600; }
     .code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-    .sub, .label { fill: #59636e; font-size: 12px; }
+    .sub, .label { fill: #65556E; font-size: 12px; }
     .label.code { font-size: 11px; }
-    .group { fill: #59636e; font-size: 11px; font-weight: 600; letter-spacing: 1.2px; }
+    .group { fill: #65556E; font-size: 11px; font-weight: 600; letter-spacing: 1.2px; }
     .mid { text-anchor: middle; }
     @media (prefers-color-scheme: dark) {
-      .box { fill: #151b23; stroke: #3d444d; }
-      .bar { fill: #f85149; }
-      .container { stroke: #3d444d; }
-      .line { stroke: #656c76; }
-      .head { fill: #656c76; }
-      .icon { stroke: #9198a1; }
-      .icon.own { stroke: #f85149; }
-      .title { fill: #e6edf3; }
-      .sub, .label, .group { fill: #9198a1; }
+      .box { fill: #251C2B; stroke: #65536E; }
+      .bar { fill: #67DDCA; }
+      .container { stroke: #65536E; }
+      .line { stroke: #9F8BA9; }
+      .head { fill: #9F8BA9; }
+      .icon { stroke: #BAA8C5; }
+      .icon.own { stroke: #67DDCA; }
+      .title { fill: #F3EAF9; }
+      .sub, .label, .group { fill: #BAA8C5; }
     }
   </style>
   <defs>
