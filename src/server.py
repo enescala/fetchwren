@@ -7,6 +7,7 @@ Usage: server.py [--http] [--no-fallbacks]
 
 import json
 import os
+import re
 import secrets
 import signal
 import subprocess
@@ -18,8 +19,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import islice
 
 import fetch
 
@@ -34,6 +36,8 @@ KEPT_PAGES = 16
 # Concurrent tool calls. SearXNG idles at about 140 MB, and a fetch uses up to 75 MB.
 WORK = threading.BoundedSemaphore(4)
 MAX_BODY = 1 << 20
+MAX_SEARCH_BYTES = 2 << 20
+LOCAL_ORIGIN = re.compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::([0-9]{1,5}))?", re.ASCII | re.IGNORECASE)
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18")
 
 TOOLS = [
@@ -92,7 +96,7 @@ class NoRedirects(urllib.request.HTTPRedirectHandler):
 
 # SearXNG answers a "!!" query with a redirect to another website. Following it would load that
 # page from here, outside the checks in fetch.py.
-searxng_opener = urllib.request.build_opener(NoRedirects)
+searxng_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirects)
 
 
 def searxng(query):
@@ -103,7 +107,10 @@ def searxng(query):
     while True:
         try:
             with searxng_opener.open(address, timeout=20) as answer:
-                return answer.read()
+                body = answer.read(MAX_SEARCH_BYTES + 1)
+                if len(body) > MAX_SEARCH_BYTES:
+                    raise ToolError("the search engine response is too large")
+                return body
         except urllib.error.HTTPError as error:
             # The error holds the open response.
             error.close()
@@ -137,8 +144,8 @@ def search_text(body, limit):
     for box in answer.get("infoboxes") or []:
         if isinstance(box, dict) and (content := clean(box.get("content"))):
             blocks.append(": ".join(part for part in (clean(box.get("infobox")), content) if part))
-    results = [item for item in answer["results"] if isinstance(item, dict) and isinstance(item.get("url"), str) and item["url"]]
-    for rank, item in enumerate(results[:limit], 1):
+    results = (item for item in answer["results"] if isinstance(item, dict) and isinstance(item.get("url"), str) and item["url"])
+    for rank, item in enumerate(islice(results, limit), 1):
         title, snippet = clean(item.get("title")), clean(item.get("content"))
         blocks.append("\n".join([f"{rank}. {title or item['url']}", f"   {item['url']}"] + ([f"   {snippet}"] if snippet else [])))
     if blocks:
@@ -223,9 +230,12 @@ def answer(message):
             with WORK:
                 result = {"content": [{"type": "text", "text": call_tool(params.get("name"), arguments)}]}
         except Exception as error:
-            if not isinstance(error, (ToolError, fetch.Unreadable)):
+            if isinstance(error, (ToolError, fetch.Unreadable)):
+                detail = str(error)
+            else:
                 traceback.print_exc()
-            result = {"content": [{"type": "text", "text": str(error) or repr(error)}], "isError": True}
+                detail = "Internal tool error"
+            result = {"content": [{"type": "text", "text": detail}], "isError": True}
     else:
         return {"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}}
     return {"jsonrpc": "2.0", "id": id, "result": result}
@@ -234,7 +244,7 @@ def answer(message):
 def answer_line(data):
     try:
         message = json.loads(data)
-    except ValueError:
+    except (ValueError, RecursionError):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
     if not isinstance(message, dict):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
@@ -251,35 +261,63 @@ def protocol_output():
     return out
 
 
+class RequestPool(ThreadPoolExecutor):
+    """Both transports have a single dispatcher. Pause it when all workers are occupied."""
+
+    def __init__(self, workers=8):
+        super().__init__(max_workers=workers)
+        self.limit = workers
+        self.pending = set()
+
+    def dispatch(self, function, *args):
+        if len(self.pending) >= self.limit:
+            _, self.pending = wait(self.pending, return_when=FIRST_COMPLETED)
+        self.pending.add(self.submit(function, *args))
+
+
 def serve_stdio(out):
     lock = threading.Lock()
 
     def reply(line):
-        message = answer_line(line)
+        message = answer_line(line) if line is not None else {
+            "jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Request too large"},
+        }
         if message is not None:
             with lock:
                 out.write(json.dumps(message) + "\n")
                 out.flush()
 
     # At EOF, in-flight calls still finish.
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        for line in sys.stdin.buffer:
-            if line.strip():
-                pool.submit(reply, line)
+    read = sys.stdin.buffer.readline
+    with RequestPool() as pool:
+        while line := read(MAX_BODY + 1):
+            if len(line.removesuffix(b"\n")) > MAX_BODY:
+                while line and not line.endswith(b"\n"):
+                    line = read(MAX_BODY + 1)
+                pool.dispatch(reply, None)
+            elif line.strip():
+                pool.dispatch(reply, line)
 
 
 class Handler(BaseHTTPRequestHandler):
     """Streamable HTTP without streaming or sessions: each POST gets one JSON response."""
 
     protocol_version = "HTTP/1.1"
+    timeout = 30
 
     def do_POST(self):
         if not self.allowed():
             return
-        length = int(self.headers.get("content-length") or 0)
+        lengths = self.headers.get_all("Content-Length", [])
+        if "Transfer-Encoding" in self.headers or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,10}", lengths[0]):
+            return self.send(400)
+        length = int(lengths[0])
         if not 0 < length <= MAX_BODY:
             return self.send(400)
-        message = answer_line(self.rfile.read(length))
+        body = self.rfile.read(length)
+        if len(body) != length:
+            return self.send(400)
+        message = answer_line(body)
         if message is None:
             return self.send(202)
         self.send(400 if message.get("id") is None else 200, json.dumps(message).encode())
@@ -292,20 +330,27 @@ class Handler(BaseHTTPRequestHandler):
 
     def allowed(self):
         """Rejects other origins, so that websites can't reach the server through a browser."""
-        origin = urllib.parse.urlsplit(self.headers.get("origin") or "http://localhost").hostname
         if self.path != "/mcp":
             self.send(404)
-        elif origin not in ("localhost", "127.0.0.1", "::1"):
-            self.send(403)
-        elif "MCP-Protocol-Version" in self.headers and self.headers["MCP-Protocol-Version"] not in PROTOCOL_VERSIONS:
-            self.close_connection = True
+            return False
+        origins = self.headers.get_all("Origin", [])
+        if origins:
+            match = LOCAL_ORIGIN.fullmatch(origins[0])
+            if len(origins) != 1 or not match or int(match[1] or 0) > 65535:
+                self.send(403)
+                return False
+        versions = self.headers.get_all("MCP-Protocol-Version", [])
+        if versions and (len(versions) != 1 or versions[0] not in PROTOCOL_VERSIONS):
             self.send(400)
-        else:
-            return True
-        return False
+            return False
+        return True
 
     def send(self, status, body=b""):
         self.send_response(status)
+        if status >= 400:
+            # A rejected request may still have unread bytes on this connection.
+            self.close_connection = True
+            self.send_header("connection", "close")
         if body:
             self.send_header("content-type", "application/json")
         if status == 405:
@@ -318,6 +363,15 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+class HTTPServer(ThreadingHTTPServer):
+    def __init__(self, address, pool):
+        super().__init__(address, Handler)
+        self.pool = pool
+
+    def process_request(self, request, client_address):
+        self.pool.dispatch(self.process_request_thread, request, client_address)
+
+
 def main():
     options = set(sys.argv[1:])
     if not options <= {"--http", "--no-fallbacks"}:
@@ -328,7 +382,8 @@ def main():
     if "--http" in options:
         start_engine()
         print(f"FetchWren listening on http://0.0.0.0:{HTTP_PORT}/mcp", file=sys.stderr, flush=True)
-        ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), Handler).serve_forever()
+        with RequestPool() as pool, HTTPServer(("0.0.0.0", HTTP_PORT), pool) as server:
+            server.serve_forever()
     else:
         out = protocol_output()
         start_engine()

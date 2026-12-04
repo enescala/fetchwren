@@ -20,11 +20,13 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 
 import lxml.etree
 import lxml.html
-from curl_cffi import CurlOpt, requests
+from curl_cffi import CurlECode, CurlInfo, CurlOpt, requests
+from curl_cffi.curl import CURL_WRITEFUNC_ERROR
 from curl_cffi._wrapper import ffi, lib
 
 MAX_BYTES = 2 << 20
 MAX_REDIRECTS = 5
+REDIRECTS = (301, 302, 303, 307, 308)
 # Seconds for a whole fetch, not for each request.
 TIMEOUT = 30
 MAX_ADDRESS = 500
@@ -124,8 +126,10 @@ def render(node, page_url, link_base, out):
 
 def cells(row, page_url, link_base):
     """The cells of a table row, when the row is one line. None for a row that lays out a page, with a long text, code or another table: its cells are blocks."""
+    if next(row.iter("pre", "table"), None) is not None:
+        return None
     found = list(row.iter("td", "th"))
-    if not found or list(row.iter("pre", "table")) or any(len(inline(cell.text_content())) > CELL for cell in found):
+    if not found or any(len(inline(cell.text_content())) > CELL for cell in found):
         return None
     return [inline(text_of([cell], page_url, link_base)) for cell in found]
 
@@ -143,30 +147,31 @@ def move_into_place(source, anchor):
 
 
 def place_streamed(roots):
-    nodes = [node for root in roots for node in root.iter()]
-    found = {node.get("id"): node for node in nodes if isinstance(node.tag, str) and node.get("id")}
-    for script in [node for node in nodes if node.tag == "script"]:
-        for call, first, second in STREAMED.findall(script.text or ""):
-            moved, there = (found.get(first), found.get(second)) if call == "RS" else (found.get(second), found.get(first))
-            if moved is None or there is None or moved.getparent() is None or there.getparent() is None:
-                continue
-            if call == "RS":
-                move_into_place(moved, there)
-                there.drop_tree()
-                continue
-            # The loading fallback runs up to the matching <!--/$--> comment.
-            loading, depth, end = [there], 0, None
-            for node in there.itersiblings():
-                if node.tag is lxml.etree.Comment:
-                    if node.text == "/$" and depth == 0:
-                        end = node
-                        break
-                    depth += {"$": 1, "$?": 1, "$!": 1, "/$": -1}.get(node.text, 0)
-                loading.append(node)
-            if end is not None:
-                for node in loading:
-                    node.getparent().remove(node)
-                move_into_place(moved, end)
+    calls = [call for root in roots for script in root.iter("script") for call in STREAMED.findall(script.text or "")]
+    if not calls:
+        return
+    found = {node.get("id"): node for root in roots for node in root.xpath("descendant-or-self::*[@id]")}
+    for call, first, second in calls:
+        moved, there = (found.get(first), found.get(second)) if call == "RS" else (found.get(second), found.get(first))
+        if moved is None or there is None or moved.getparent() is None or there.getparent() is None:
+            continue
+        if call == "RS":
+            move_into_place(moved, there)
+            there.drop_tree()
+            continue
+        # The loading fallback runs up to the matching <!--/$--> comment.
+        loading, depth, end = [there], 0, None
+        for node in there.itersiblings():
+            if node.tag is lxml.etree.Comment:
+                if node.text == "/$" and depth == 0:
+                    end = node
+                    break
+                depth += {"$": 1, "$?": 1, "$!": 1, "/$": -1}.get(node.text, 0)
+            loading.append(node)
+        if end is not None:
+            for node in loading:
+                node.getparent().remove(node)
+            move_into_place(moved, end)
 
 
 def text_of(nodes, page_url, link_base):
@@ -181,14 +186,18 @@ def text_of(nodes, page_url, link_base):
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
-def page_text(body, base, charset):
+def html_roots(body, charset):
     # lxml doesn't know every charset name that Python does.
-    if charset:
+    if charset and charset != "utf-8":
         body = body.decode(charset, errors="replace").encode()
     document = lxml.html.fromstring(body, parser=lxml.html.HTMLParser(encoding="utf-8") if charset else None)
-    title = document.findtext(".//title") or ""
     # lxml parses content after </html> as extra root elements.
-    roots = [document, *document.itersiblings()]
+    return [document, *document.itersiblings()]
+
+
+def render_page(roots, base):
+    document = roots[0]
+    title = document.findtext(".//title") or ""
     try:
         href = document.xpath("string((//base[@href])[1]/@href)")
         link_base = urljoin(base, href.strip())
@@ -206,11 +215,21 @@ def page_text(body, base, charset):
     return inline(title).strip(), text
 
 
-def links(body):
-    """How many links lead to other pages, menus included. A bot check has next to none."""
-    document = lxml.html.fromstring(body)
-    addresses = [(a.get("href") or "").strip().lower() for root in (document, *document.itersiblings()) for a in root.iter("a")]
-    return sum(bool(address) and not address.startswith(("#", "javascript:", "mailto:", "tel:")) for address in addresses)
+def page_text(body, base, charset):
+    return render_page(html_roots(body, charset), base)
+
+
+def few_links(roots):
+    """Count navigable links, including menus, only until the sparse-page threshold."""
+    count = 0
+    for root in roots:
+        for anchor in root.iter("a"):
+            href = (anchor.get("href") or "").strip().lower()
+            if href and not href.startswith(("#", "javascript:", "mailto:", "tel:")):
+                count += 1
+                if count >= SPARSE_LINKS:
+                    return False
+    return True
 
 
 def charset_of(response, body):
@@ -264,51 +283,69 @@ def pin(session, address, deadline):
         raise Unreadable(f"{parts.hostname} is not a public address")
     # curl_cffi doesn't build the curl_slist that CONNECT_TO takes.
     pinned = lib.curl_slist_append(ffi.NULL, f"::{f'[{ip}]' if ':' in ip else ip}:{port}".encode())
-    session.curl_options = {CurlOpt.CONNECT_TO: ffi.gc(pinned, lib.curl_slist_free_all)}
+    session.curl_options = {CurlOpt.CONNECT_TO: ffi.gc(pinned, lib.curl_slist_free_all), CurlOpt.PROXY: b""}
+
+
+def response_kind(status, content_type, location):
+    if status in REDIRECTS and location:
+        return None
+    if FALLBACKS and status in REFUSALS:
+        raise Blocked(f"could not load the page: HTTP {status}")
+    if status >= 400:
+        raise Unreadable(f"could not load the page: HTTP {status}")
+    kind = (content_type or "text/html").partition(";")[0].strip().lower()
+    if not (kind.startswith("text/") or kind.endswith(("json", "xml", "javascript"))):
+        raise Unreadable(f"not a text page: {kind}")
+    return kind
+
+
+def request_page(session, deadline, method, address):
+    """Bound decoded bytes at curl's write callback, before they can accumulate in a queue."""
+    body = bytearray()
+    stopped = False
+
+    def receive(chunk):
+        nonlocal stopped
+        if not body:
+            # Stop consuming redirect and error bodies as soon as their headers are available.
+            curl = session.curl
+            status = curl.getinfo(CurlInfo.RESPONSE_CODE)
+            try:
+                content_type = curl.getinfo(CurlInfo.CONTENT_TYPE) or b""
+                stopped = response_kind(status, content_type.decode("latin-1"), curl.getinfo(CurlInfo.REDIRECT_URL)) is None
+            except Unreadable:
+                stopped = True
+        if not stopped:
+            body.extend(chunk[:MAX_BYTES + 1 - len(body)])
+            stopped = len(body) > MAX_BYTES
+        return CURL_WRITEFUNC_ERROR if stopped else len(chunk)
+
+    pin(session, address, deadline)
+    session.curl_options[CurlOpt.TIMEOUT_MS] = max(1, int(remaining(deadline) * 1000))
+    try:
+        response = session.request(method, address, timeout=20, allow_redirects=False, content_callback=receive)
+    except requests.exceptions.RequestException as error:
+        if not stopped or error.code != CurlECode.WRITE_ERROR or error.response is None:
+            raise Unreadable(f"could not load the page: {str(error).split('. See ')[0]}") from error
+        response = error.response
+    return response, body
 
 
 def load(session, deadline, method, address):
     """Redirects are followed here, not by curl, so that each target is checked."""
     for _ in range(MAX_REDIRECTS + 1):
-        pin(session, address, deadline)
-        # The timeout argument only limits connecting and stalling, so a slow steady response
-        # would never time out. 0 would mean no limit.
-        session.curl_options[CurlOpt.TIMEOUT_MS] = max(1, int(remaining(deadline) * 1000))
-        try:
-            response = session.request(method, address, timeout=20, allow_redirects=False, stream=True)
-        except Exception as error:
-            raise Unreadable(f"could not load the page: {str(error).split('. See ')[0]}")
+        response, body = request_page(session, deadline, method, address)
         location = response.headers.get("location")
-        if response.status_code not in (301, 302, 303, 307, 308) or not location:
-            break
-        response.close()
+        kind = response_kind(response.status_code, response.headers.get("content-type"), location)
+        if kind is not None:
+            if FALLBACKS and any(mark in body for mark in BOT_CHECKS):
+                raise Blocked("could not load the page: blocked by a bot check")
+            truncated = len(body) > MAX_BYTES
+            if truncated:
+                body.pop()
+            return address, kind, charset_of(response, body), bytes(body), truncated
         address = urljoin(address, location)
-    else:
-        raise Unreadable("could not load the page: too many redirects")
-    try:
-        check_blocked(response.status_code)
-        if response.status_code >= 400:
-            raise Unreadable(f"could not load the page: HTTP {response.status_code}")
-        kind = response.headers.get("content-type", "text/html").split(";")[0].strip().lower()
-        if not (kind.startswith("text/") or kind.endswith(("json", "xml", "javascript"))):
-            raise Unreadable(f"not a text page: {kind}")
-        body = bytearray()
-        truncated = False
-        for chunk in response.iter_content():
-            remaining(deadline)
-            room = MAX_BYTES - len(body)
-            body.extend(chunk[:room])
-            if len(chunk) > room:
-                truncated = True
-                break
-        check_blocked(response.status_code, body)
-    except Unreadable:
-        raise
-    except Exception as error:
-        raise Unreadable(f"could not load the page: {str(error).split('. See ')[0]}")
-    finally:
-        response.close()
-    return address, kind, charset_of(response, body), bytes(body), truncated
+    raise Unreadable("could not load the page: too many redirects")
 
 
 def run_scripts(address, html, deadline):
@@ -362,10 +399,16 @@ def challenge(session, address, html, deadline):
     if not step or step.get("method") not in ("GET", "HEAD") or not isinstance(step.get("url"), str):
         return None
     site = urlsplit(address)
-    target = urlsplit(step["url"])
-    if target.scheme not in ("http", "https") or target.netloc != site.netloc:
+    try:
+        target = urlsplit(step["url"])
+    except ValueError:
         return None
-    for pair in (step.get("cookie") or "").split(";"):
+    if target.scheme != site.scheme or target.netloc != site.netloc:
+        return None
+    cookie = step.get("cookie", "")
+    if not isinstance(cookie, str):
+        return None
+    for pair in cookie.split(";"):
         name, _, value = pair.strip().partition("=")
         if name:
             session.cookies.set(name, value, domain=site.hostname)
@@ -386,13 +429,15 @@ def fetch_in(session, address, deadline):
             page["text"] = body.decode(charset or "utf-8", errors="replace")
             return page, False
         try:
-            title, text = page_text(body, url, charset)
+            roots = html_roots(body, charset)
         except lxml.etree.ParserError:
             if not truncated:
                 raise
             # The retained prefix may end before the first renderable element.
-            title, text = "", ""
-        scripted = b"<script" in body.lower()
+            page["text"] = ""
+            return page, False
+        title, text = render_page(roots, url)
+        scripted = any(next(root.iter("script"), None) is not None for root in roots)
         if text or truncated or sent_on == ROUNDS or not scripted:
             break
         request = challenge(session, url, body.decode(charset or "utf-8", errors="replace"), deadline)
@@ -400,7 +445,7 @@ def fetch_in(session, address, deadline):
             break
         # Report the requested URL, not the bot check's.
         shown = shown or url
-    sparse = not truncated and scripted and len(text) < SPARSE and links(body) < SPARSE_LINKS
+    sparse = FALLBACKS and not truncated and scripted and len(text) < SPARSE and few_links(roots)
     page.update(title=title, text=text)
     return page, sparse
 
@@ -424,13 +469,6 @@ AGENTS = (
 
 class Blocked(Unreadable):
     """The site answered with a bot check. Another user agent may get through."""
-
-
-def check_blocked(status, body=b""):
-    if FALLBACKS and status in REFUSALS:
-        raise Blocked(f"could not load the page: HTTP {status}")
-    if FALLBACKS and any(mark in body for mark in BOT_CHECKS):
-        raise Blocked("could not load the page: blocked by a bot check")
 
 
 def fetch(address):

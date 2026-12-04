@@ -4,6 +4,7 @@ import http.client
 import http.server
 import io
 import json
+import os
 import re
 import resource
 import tempfile
@@ -33,19 +34,44 @@ class Protocol(unittest.TestCase):
                 reply = server.answer({"id": 1, "method": "initialize", "params": {"protocolVersion": requested}})
                 self.assertEqual(reply["result"]["protocolVersion"], expected)
 
-    def test_http_protocol_version(self):
-        site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    def test_http_request_validation(self):
+        pool = self.enterContext(server.RequestPool())
+        site = server.HTTPServer(("127.0.0.1", 0), pool)
         threading.Thread(target=site.serve_forever, daemon=True).start()
         self.addCleanup(site.server_close)
         self.addCleanup(site.shutdown)
-        for version, status in [(None, 200), ("2025-11-25", 200), ("unknown", 400)]:
-            with self.subTest(version=version):
+        cases = [({}, 200), ({"MCP-Protocol-Version": "2025-11-25"}, 200), ({"MCP-Protocol-Version": "unknown"}, 400),
+                 ({"Origin": "http://[::1]:8080"}, 200), ({"Origin": "https://example.org"}, 403),
+                 ({"Origin": ""}, 403), ({"Origin": "http://["}, 403), ({"Origin": "http://localhost:70000"}, 403),
+                 ({"Content-Length": "invalid"}, 400), ({"Transfer-Encoding": "chunked"}, 400)]
+        for headers, status in cases:
+            with self.subTest(headers=headers):
                 conn = http.client.HTTPConnection("127.0.0.1", site.server_port, timeout=2)
                 try:
-                    conn.request("POST", "/mcp", '{"id":1,"method":"ping"}', {"MCP-Protocol-Version": version} if version else {})
-                    self.assertEqual(conn.getresponse().status, status)
+                    conn.request("POST", "/mcp", '{"id":1,"method":"ping"}', headers)
+                    response = conn.getresponse()
+                    self.assertEqual(response.status, status)
+                    if status >= 400:
+                        self.assertEqual(response.getheader("connection"), "close")
                 finally:
                     conn.close()
+
+    def test_stdio_recovers_after_oversized_line(self):
+        ping = b'{"id":7,"method":"ping"}'
+        data = b"x" * 100 + b"\n" + ping + b"\n"
+        stdin, out = mock.Mock(buffer=io.BytesIO(data)), io.StringIO()
+        with mock.patch.object(server.sys, "stdin", stdin), mock.patch.object(server, "MAX_BODY", len(ping)):
+            server.serve_stdio(out)
+        replies = {msg["id"]: msg for msg in map(json.loads, out.getvalue().splitlines())}
+        self.assertEqual(replies[None]["error"]["message"], "Request too large")
+        self.assertEqual(replies[7]["result"], {})
+
+    def test_dispatch_waits_at_capacity(self):
+        with server.RequestPool(2) as pool, mock.patch.object(server, "wait", wraps=server.wait) as wait:
+            for _ in range(3):
+                pool.dispatch(int, "0")
+            wait.assert_called_once()
+            self.assertLessEqual(len(pool.pending), 2)
 
     def test_messages(self):
         initialized = server.answer({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
@@ -66,6 +92,16 @@ class Protocol(unittest.TestCase):
 
 
 class Search(unittest.TestCase):
+    def test_response_size_limit(self):
+        with mock.patch.object(server, "start_engine"), mock.patch.object(server, "MAX_SEARCH_BYTES", 4):
+            for size in (4, 5):
+                with self.subTest(size=size), mock.patch.object(server.searxng_opener, "open", return_value=io.BytesIO(b"x" * size)):
+                    if size == 4:
+                        self.assertEqual(server.searxng("x"), b"xxxx")
+                    else:
+                        with self.assertRaisesRegex(server.ToolError, "too large"):
+                            server.searxng("x")
+
     def search(self, answer, **arguments):
         asked = []
 
@@ -216,6 +252,15 @@ BOT_CHECK = (b'<form method="GET" action="/checked"><input type="hidden" name="s
 
 
 class Challenge(unittest.TestCase):
+    def test_navigation_must_keep_origin(self):
+        session = mock.Mock()
+        for target in ("http://site.test/next", "https://else.test/next", "http://["):
+            with self.subTest(target=target), mock.patch.object(fetch, "run_scripts", return_value={
+                "method": "GET", "url": target, "cookie": "check=1",
+            }):
+                self.assertIsNone(fetch.challenge(session, "https://site.test/", "", time.monotonic() + 1))
+        session.cookies.set.assert_not_called()
+
     def run_scripts(self, html):
         return fetch.run_scripts("https://site.test/checked", html, time.monotonic() + 30)
 
@@ -396,7 +441,8 @@ class Fetching(unittest.TestCase):
 
     def test_curl_uses_the_checked_ip(self):
         # curl can't resolve site.test without network.
-        with mock.patch.object(fetch, "resolve", return_value="127.0.0.1") as resolve:
+        env = {"http_proxy": "http://unused.invalid", "no_proxy": "", "NO_PROXY": ""}
+        with mock.patch.dict(os.environ, env), mock.patch.object(fetch, "resolve", return_value="127.0.0.1") as resolve:
             self.assertEqual(fetch.fetch(f"http://site.test:{self.site.server_port}/page")["text"], "Arrived")
             resolve.assert_called_once_with("site.test", self.site.server_port, mock.ANY)
 
@@ -430,8 +476,12 @@ class Fetching(unittest.TestCase):
         self.assertEqual(fetch.fetch(self.base + "/checked"), {"url": self.base + "/checked", "title": "", "text": "Welcome"})
 
     def test_short_page_with_links_is_not_a_bot_check(self):
-        self.assertEqual(fetch.fetch(self.base + "/shell")["text"], "Loading...")
-        self.assertEqual(fetch.links(b'<a href="/a">A</a><a href="#top">Top</a><a href=" ">None</a><a>None</a><a href="mailto:a@site.test">Mail</a>'), 1)
+        with mock.patch.object(fetch.lxml.html, "fromstring", wraps=fetch.lxml.html.fromstring) as parse:
+            self.assertEqual(fetch.fetch(self.base + "/shell")["text"], "Loading...")
+            self.assertEqual(parse.call_count, 1)
+        roots = fetch.html_roots(b'<a href="/a">A</a><a href="#top">Top</a><a href=" ">None</a><a>None</a><a href="mailto:a@site.test">Mail</a>', "utf-8")
+        with mock.patch.object(fetch, "SPARSE_LINKS", 2):
+            self.assertTrue(fetch.few_links(roots))
 
     def test_short_page_without_links_retries_as_link_previews(self):
         with mock.patch.object(fetch, "run_scripts") as solver:
