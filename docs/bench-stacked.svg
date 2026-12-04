@@ -2,26 +2,26 @@
   <title>Comparison of FetchWren and other web MCP servers</title>
   <desc>Upstream benchmark baseline. Bot-protected pages fetched. Out of 64 pages behind 11 bot-detection systems. Higher is better. Exa: 69%; FetchWren: 66%; Scrapling stealth: 48%; mcp-searxng: 38%; Scrapling HTTP: 33%; wigolo: 31%; DuckDuckGo MCP: 23%; Fetch MCP: 16%; open-webSearch: 13%; Claude Code: 13%; Playwright MCP: 9% Peak memory. Highest RAM use while searching and fetching. Lower is better. Fetch MCP: 94 MB; DuckDuckGo MCP: 94 MB; open-webSearch: 176 MB; FetchWren: 235 MB; Scrapling HTTP: 240 MB; Playwright MCP: 773 MB; Scrapling stealth: 1,226 MB; mcp-searxng: 1,243 MB; wigolo: 2,682 MB Tool definition size. Characters added to the agent's context on every request. Lower is better. FetchWren: 974; Fetch MCP: 1,161; Claude Code: 2,024; Exa: 2,430; open-webSearch: 2,792; DuckDuckGo MCP: 3,161; mcp-searxng: 7,602; Playwright MCP: 22,260; wigolo: 36,043; Scrapling: 49,861</desc>
   <style>
-    .title { fill: #362242; font-size: 16px; font-weight: 600; }
-    .sub { fill: #65556E; font-size: 13px; }
-    .name { fill: #362242; font-size: 13px; }
-    .value { fill: #362242; font-size: 12.5px; }
-    .tag { fill: #65556E; font-size: 12px; font-weight: 400; }
+    .title { fill: #103957; font-size: 16px; font-weight: 600; }
+    .sub { fill: #435A68; font-size: 13px; }
+    .name { fill: #103957; font-size: 13px; }
+    .value { fill: #103957; font-size: 12.5px; }
+    .tag { fill: #435A68; font-size: 12px; font-weight: 400; }
     .me { font-weight: 600; }
-    .bar { fill: #97889F; shape-rendering: crispEdges; }
-    .bar.me { fill: #087E73; }
+    .bar { fill: #82939B; shape-rendering: crispEdges; }
+    .bar.me { fill: #CC642F; }
     .bar.banded { fill: url(#banded); }
     .bar.dotted { fill: url(#dotted); }
-    .band-ground { fill: #DFD3E5; }
-    .band { fill: #97889F; }
-    .legend { fill: #65556E; font-size: 12px; }
+    .band-ground { fill: #DCE2E2; }
+    .band { fill: #82939B; }
+    .legend { fill: #435A68; font-size: 12px; }
     @media (prefers-color-scheme: dark) {
-      .title, .name, .value { fill: #F3EAF9; }
-      .sub, .tag, .legend { fill: #BAA8C5; }
-      .bar { fill: #65556E; }
-      .bar.me { fill: #67DDCA; }
-      .band-ground { fill: #3D3045; }
-      .band { fill: #65556E; }
+      .title, .name, .value { fill: #FFF5E3; }
+      .sub, .tag, .legend { fill: #B3C4CB; }
+      .bar { fill: #435A68; }
+      .bar.me { fill: #F3A477; }
+      .band-ground { fill: #243B49; }
+      .band { fill: #435A68; }
     }
   </style>
   <defs><pattern id="banded" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="band-ground" width="6" height="6"/><rect class="band" width="3" height="6"/></pattern><pattern id="dotted" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="translate(0 81)"><rect class="band-ground" width="4" height="4"/><circle class="band" cx="2.0" cy="2.0" r="1.1"/></pattern></defs>
